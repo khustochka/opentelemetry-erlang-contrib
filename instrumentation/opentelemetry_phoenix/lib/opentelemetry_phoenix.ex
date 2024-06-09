@@ -32,6 +32,15 @@ defmodule OpentelemetryPhoenix do
                       module when the LiveView is not mounted at the router.
                       """,
                       type_doc: ":atom"
+                    ],
+                    liveview_include_params: [
+                      type: {:or, [:boolean, {:fun, 1}]},
+                      default: false,
+                      doc: """
+                      Whether to add LiveView params to mount, handle_params and handle_event spans as
+                      `params.*` attributes, and the full `url` to mount and handle_params spans. Accepts a
+                      filter function applied to the params first, such as `&Phoenix.Logger.filter_values/1`.
+                      """
                     ]
                   )
 
@@ -79,7 +88,12 @@ defmodule OpentelemetryPhoenix do
 
   @typedoc "Setup options"
   @type opts :: [
-          endpoint_prefix() | adapter() | liveview() | controller() | liveview_span_names()
+          endpoint_prefix()
+          | adapter()
+          | liveview()
+          | controller()
+          | liveview_span_names()
+          | liveview_include_params()
         ]
 
   @typedoc "The endpoint prefix in your endpoint. Defaults to `[:phoenix, :endpoint]`"
@@ -96,6 +110,9 @@ defmodule OpentelemetryPhoenix do
 
   @typedoc "How LiveView span names are built. Optional"
   @type liveview_span_names :: {:liveview_span_names, :module | :route}
+
+  @typedoc "Add LiveView params to spans, optionally through a filter function. Optional"
+  @type liveview_include_params :: {:liveview_include_params, boolean() | (map() -> map())}
 
   @doc """
   Initializes and configures the telemetry handlers.
@@ -162,7 +179,10 @@ defmodule OpentelemetryPhoenix do
         [:phoenix, :live_component, :update, :exception]
       ],
       &__MODULE__.handle_liveview_event/4,
-      %{span_names: Keyword.get(opts, :liveview_span_names, :module)}
+      %{
+        span_names: Keyword.get(opts, :liveview_span_names, :module),
+        include_params: Keyword.get(opts, :liveview_include_params, false)
+      }
     )
 
     :ok
@@ -222,7 +242,14 @@ defmodule OpentelemetryPhoenix do
       @tracer_id,
       live_view_span_name(handler_configuration, "mount", live_view, route),
       meta,
-      %{kind: :server, attributes: route_attributes(route)}
+      %{
+        kind: :server,
+        attributes:
+          route
+          |> route_attributes()
+          |> maybe_add_url(handler_configuration, meta)
+          |> maybe_add_params(handler_configuration, meta)
+      }
     )
   end
 
@@ -238,7 +265,14 @@ defmodule OpentelemetryPhoenix do
       @tracer_id,
       live_view_span_name(handler_configuration, "handle_params", live_view, route),
       meta,
-      %{kind: :server, attributes: route_attributes(route)}
+      %{
+        kind: :server,
+        attributes:
+          route
+          |> route_attributes()
+          |> maybe_add_url(handler_configuration, meta)
+          |> maybe_add_params(handler_configuration, meta)
+      }
     )
   end
 
@@ -254,7 +288,13 @@ defmodule OpentelemetryPhoenix do
       @tracer_id,
       live_view_event_span_name(handler_configuration, live_view, route, event),
       meta,
-      %{kind: :server, attributes: route_attributes(route)}
+      %{
+        kind: :server,
+        attributes:
+          route
+          |> route_attributes()
+          |> maybe_add_params(handler_configuration, meta)
+      }
     )
   end
 
@@ -338,6 +378,32 @@ defmodule OpentelemetryPhoenix do
 
   defp route_attributes(nil), do: %{}
   defp route_attributes(route), do: %{HTTPAttributes.http_route() => route}
+
+  defp maybe_add_url(attrs, %{include_params: false}, _meta), do: attrs
+  defp maybe_add_url(attrs, _config, %{uri: uri}) when is_binary(uri), do: Map.put(attrs, :url, uri)
+  defp maybe_add_url(attrs, _config, _meta), do: attrs
+
+  defp maybe_add_params(attrs, %{include_params: true}, %{params: params}) when is_map(params) do
+    Map.merge(attrs, params_to_attrs("params", params))
+  end
+
+  defp maybe_add_params(attrs, %{include_params: filter}, %{params: params})
+       when is_function(filter, 1) and is_map(params) do
+    Map.merge(attrs, params_to_attrs("params", filter.(params)))
+  end
+
+  defp maybe_add_params(attrs, _handler_configuration, _meta), do: attrs
+
+  defp params_to_attrs(prefix, params) do
+    Enum.reduce(params, %{}, fn {key, value}, acc ->
+      key = String.to_atom("#{prefix}.#{key}")
+
+      case value do
+        value when is_map(value) -> Map.merge(acc, params_to_attrs(key, value))
+        value -> Map.put(acc, key, value)
+      end
+    end)
+  end
 
   # `handle_event` metadata carries no uri, and the socket keeps no path, so the route
   # resolved during mount/handle_params is kept for the lifetime of the LiveView process.

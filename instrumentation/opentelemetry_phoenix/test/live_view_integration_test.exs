@@ -288,6 +288,53 @@ defmodule OpentelemetryPhoenix.LiveViewIntegrationTest do
     end
   end
 
+  describe "liveview_include_params" do
+    @tag setup_opts: [liveview_include_params: true]
+    test "adds the url and params to mount and handle_params spans" do
+      {:ok, _view, _html} = live(build_conn(), "/resources/123?tab=billing")
+
+      spans = collect_spans()
+
+      expected = %{
+        HTTPAttributes.http_route() => @route,
+        :url => "http://www.example.com/resources/123?tab=billing",
+        :"params.resource_id" => "123"
+      }
+
+      assert expected == attributes(spans, "OtelLiveViewTest.ResourceLive.mount")
+      assert expected == attributes(spans, "OtelLiveViewTest.ResourceLive.handle_params")
+    end
+
+    @tag setup_opts: [liveview_include_params: true]
+    test "adds event params to handle_event spans, flattening nested maps" do
+      {:ok, view, _html} = live(build_conn(), "/resources/123")
+
+      drain_spans()
+
+      render_click(view, "hello", %{"value" => "1", "filter" => %{"name" => "foo"}})
+
+      assert %{
+               HTTPAttributes.http_route() => @route,
+               :"params.value" => "1",
+               :"params.filter.name" => "foo"
+             } ==
+               attributes(collect_spans(), "OtelLiveViewTest.ResourceLive.handle_event#hello")
+    end
+
+    @tag setup_opts: [liveview_include_params: &__MODULE__.redact_resource_id/1]
+    test "applies a filter function to the params" do
+      {:ok, _view, _html} = live(build_conn(), "/resources/123")
+
+      assert %{
+               HTTPAttributes.http_route() => @route,
+               :url => "http://www.example.com/resources/123",
+               :"params.resource_id" => "[FILTERED]"
+             } == attributes(collect_spans(), "OtelLiveViewTest.ResourceLive.mount")
+    end
+  end
+
+  def redact_resource_id(params), do: Map.put(params, "resource_id", "[FILTERED]")
+
   describe "exceptions" do
     test "records an exception on the mount span" do
       crash(fn -> get(build_conn(), "/mount-error") end)

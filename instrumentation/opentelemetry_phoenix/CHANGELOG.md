@@ -11,6 +11,11 @@
 
 ### Features
 
+* Added the `liveview_include_params` option, off by default. When enabled, LiveView
+  `mount`, `handle_params` and `handle_event` spans carry the params as flattened
+  `params.*` attributes, and `mount`/`handle_params` spans also carry the full `url`.
+  Pass a filter function, such as `&Phoenix.Logger.filter_values/1`, to scrub params
+  before they are recorded.
 * LiveView `handle_event` spans now carry `http.route`. The route resolved during
   `mount`/`handle_params` is kept for the lifetime of the LiveView process, since
   `handle_event` telemetry metadata carries no URI and the socket keeps no path.
